@@ -1,0 +1,886 @@
+Program Increment Planning (PI)
+=========================
+
+# Design & architecture for Cloud native solution
+# Upgrade
+# Maintenance
+# Monitoring
+# Security
+# Rollout process
+
+# KTLO
+
+Initiative I: Release readiness for XYZ product
+=-=-=-=-=-=-=
+
+  Epic 1: Jenkins HA on AWS
+  =====
+     Story 1.1: Jenkins HA Architecture on AWS
+     Story 1.2: Deployment strategy to upgrade Jenkins version on AWS 
+     Story 1.3: Deployment strategy to upgrade EC2 instance type of Jenkins master for scalability
+
+  Epic 2: Golden Image (AWS AMI) for Jenkins Master
+  =====
+      Story 2.1: Develop Ansible Role to configure Jenkins Master & ensure compliance w.r.t security
+      Story 2.2: Hashicorp Packer to build Jenkins Master Golden AMI
+      Story 2.3: Develop Terraform module for EFS volume creation
+      Story 2.4: Develop Terraform tf file for calling Packer & enable DevSecOps pipeline (Jenkinsfile)
+      Story 2.5: When Vulnerabilities found, harden the Golden Image
+
+  Epic 3: Housekeeping
+  =====
+     Story 4.1: Setup Jenkins Master backup (Disaster Recovery)
+     Story 4.2: Setup Purge policy for jobs, S3 backup
+     Story 4.3: Develop Terraform module for S3 bucket
+     Story 4.4: Enable monitoring - Jenkins master i.e CPU/RAM/HDD, Performance
+
+  Epic 4: Securing Jenkins (DevSecOps)
+  ===== 
+  #* Securing 3 layers i.e Cloud layer, Server layer, Application layer *#
+     Story 5.1: AWS Network Architecture 
+     Story 5.2: OS patching - Develop Ansible Role to do OS-Patching
+     Story 5.3: IAC pipeline to build & scan golden image
+     Story 5.4: Jenkins Master Vulnerability scanning - AWS Inspector
+
+  Epic 5: Rollout Process
+  =====
+     Story 6.1: 
+       - Maintenance window ( CAB/Change Advisory Board approval )
+          # Description
+          # Disruptive/Non-Disruptive maintenance
+          # Customers impacted
+          # Date/Time/Duration
+          # Rollback steps
+       - Notification - Prior, Begin, Completion
+
+  Epic 6: Capacity Planning
+  =====
+     Story 3.1: Jenkins Master Capacity planning - CPU, RAM, Hard disk
+
+Workflow
+--------
+0) Setup a Platform Jenkins Master & Slave, run install.sh to configure necessary tools
+
+I) Execute EFS TF module
+  - Ensure you have port TCP 2049 added for both inbound/outbound rules in the default security group & update the aws-ami.json with your default security group id.
+
+II) Setup Jenkins pipeline -> terraform apply
+                   - create tar 
+                   - reads the EFS id & passes to packer call
+                   - call packer & pass efs id as argument
+                              - create temp ec2
+                              - copy the tar & setup.sh on the ec2
+                              - call setup.sh on the ec2 & passing efs id
+                                    - extracting tar
+                                    - installing ansible
+                                    - call ansible & pass efs id 
+                                             - install java, nfs, Jenkins
+                                             - create mount for /var/lib/Jenkins & map to efs 
+                                             - verify if Jenkins, EFS is installed properly
+                              - Generate AMI & delete temp ec2
+              -> Trivy for scanning the AMI
+                              
+III) Execute Load Balancer TF module
+IV) Execute ASG Blue with Load Balancer enabled
+V) Blue/Green strategy: Comment Load Balancer and execute ASG Green TF module
+VI) Do a post deployment verification (PDV) & once its successful, switch the load balancer to ASG Green
+
+
+RESPONSIBILITIES
+================
+1. Develop Terraform modules - EFS, ELB, ASG, S3, Network (VPC,IGW,RT,SUBNET,SG,NAT,Endpoint), GI Pipeline
+2. Develop Ansible Roles & playbook - Configure Jenkins Master, Harden the GI, Patch the OS of Jenkins Master
+3. Develop Packer module - Jenkins GI
+4. Develop shell script - Configure GI slave, automate GI build steps, automate Jenkins backup
+5. Develop Jenkinsfile - Build GI Pipeline & Scan it, Backup of Jenkins Master
+6. Run the Jenkins GI pipeline once in 1 or 3 months for Jenkins upgrade & OS Patch, and do a sanity test to check if new AMI is working fine before any upgrade
+      May 25 - GI (Jenkins 2.5) - LT-Blue (ami-0517cce01d7576c70)
+      Aug 25 - GI (Jenkins 2.6) - LT-Green (ami-072e8d607e9e52980)
+7. Rolling out newer version of Jenkins once in 1 or 3 months
+8. Upgrading Jenkins Master for capacity
+9. Monitoring Jenkins Master for CPU, RAM, HDD utilization, Jobs & Master performance
+   - set alerts for 80% of CPU/RAM utilized & take action whether to scale the master or delete unused jobs, plugins
+   - set alerts for more jobs in queue & take action whether to check if all the slave nodes are available or we need to add more capacity in slave nodes or add more slaves
+10. Set & Scan the server for vulnerabilities, based on the reports we accordingly harden the AMI
+
+
+Master Capacity
+---------------
+1 thread of Jenkins process - 300 MB of RAM
+50 users - 1 CPU
+  - Deployment pipeline - 6 jobs ( One per functional test, integration test, regression test, UAT, production )
+  - Build Pipeline - 4 jobs ( One per feature branch, integration branch & release branch )
+  - IAC pipeline - 3 jobs 
+# 8 GB RAM, 4 CPU, 50 GB HDD i.e c8g.xlarge type (60:40 rule)
+
+
+VI) S3 Backup:
+  - create S3 with life cycle Policy
+  - Using shell script doing backup in to the S3 bucket
+
+Story points (1 point = 1 day)
+------------
+XS:	Very quick task
+S:      A few hours
+M:	About a day
+L:	Up to a week
+XL:	More than a week
+
+Prometheus
+==========
+* 3 parts of monitoring solution
+ - Collection of data (prometheus server)
+ - visualization of data (grafana)
+ - alerting/notification (alert manager)
+
+Install Docker
+$ sudo apt update && sudo apt install -y docker.io
+
+Create a user for Prometheus on your system
+$ sudo useradd -rs /bin/false prometheus
+ 
+Create a new folder and a new configuration file for Prometheus
+$ mkdir /etc/prometheus
+$ touch /etc/prometheus/prometheus.yml
+
+Create a data folder for Prometheus
+$ mkdir -p /data/prometheus
+$ chown prometheus:prometheus /data/prometheus /etc/prometheus/*
+
+$ vi /etc/prometheus/prometheus.yml
+global:
+  scrape_interval: 5s
+  evaluation_interval: 1m
+# A scrape configuration scraping a Node Exporter and the Prometheus server itself
+scrape_configs:
+  # Scrape Prometheus itself every 10 seconds.
+  - job_name: 'prometheus'
+    scrape_interval: 10s
+    static_configs:
+      - targets: ['localhost:9090']
+
+# Get the userid for running Prometheus - TAKE THE FIRST ID FROM THE OUTPUT
+$ cat /etc/passwd | grep prometheus
+
+# Create the Prometheus container
+$ docker run --name myprom -d -p 9090:9090 --user 999:999 --net=host -v /etc/prometheus:/etc/prometheus -v /data/prometheus:/data/prometheus prom/prometheus --config.file="/etc/prometheus/prometheus.yml" --storage.tsdb.path="/data/prometheus"
+
+# Create a Grafana container (Credentials: admin/admin)
+$ docker run --name grafana -d -p 3000:3000 --net=host grafana/grafana
+
+----------------------Monitor Jenkins------------
+- job_name: 'Jenkins'
+  metrics_path: /prometheus
+  static_configs:
+   - targets: ['172.31.10.133:8080']
+
+* Use "9964" Dashboard Id in Grafana
+
+ASSIGNMENTS
+===========
+1. Update Ansible role to install AWS CLI
+2. Update Ansible role to add Jenkins user in the sudoers file
+3. Update Terraform network module to add VPC endpoint
+
+
+#################################################################################################################
+
+Initiative II:  Continuous Delivery for XYZ product
+=-=-=-=-=-=-=
+
+Feature branch: (dev) Code+Unit-test -> (We) Build+Smokes test -> (We) Deploy to QA env -> (QA) Functional test
+Integration Branch: (We)Build+Smokes test -> (We) Deploy to QA env -> (QA) Integration test
+                                          -> (We) Deploy to QA env -> (QA) Regression test
+Release Branch: (We)Build+Smokes test -> (We) Deploy to UAT env -> (QA) UAT test
+                                      -> (We) Deploy to PROD env -> RELEASE
+
+DevSecOps Build Stages:
+----------------------
+1. Checkout to specific branch
+2. Build & Unit test
+3. Code coverage - Check if more unit test cases are needed & remove unused code
+4. SCA - Find out if our code has 3rd dependencies or opensource reference
+5. SAST - Find out if code has vulnerabilities & coding standards are followed
+6. Quality quates - Find out if all the 3 i.e codecoverage,SCA & SAST meets the company norms or policies
+7. Build Image
+8. Scan Image - check image for vulnerabilities & Dockerfile for coding standards
+9. Smoke test - Check if Image is build properly & application can run
+
+Jenkins Springboot Build Slave
+------------------------------
+Tools we need for Build server:  JDK 17, Git, Maven, Docker, Trivy
+Tools we need for Kind dev k8s: JRE 17, Git, Kind, Kubectl, AWS Cli
+
+1 Build server (t2.medium), 1 server for Dev K8s cluster (t3a.xlarge), 1 server for SonarQube(t2.medium), ECR 
+
+Jenkins Plugins Needed
+----------------------
+* Git plugin
+* Parameterized trigger plugin
+* Gitlab plugin
+* Docker Pipeline
+* Amazon ECR Plugin
+* Pipeline: AWS steps
+* SonarQube Scanner
+* Quality Gates
+* Prometheus metrics
+
+Setup ECR registry:
+-------------------
+provider "aws" {
+  region = "ap-south-1"
+}
+
+# Create indivual private repository per project
+resource "aws_ecr_repository" "example" {
+  name                 = "wezvatechbackend"  # name of the repo/project
+  image_tag_mutability = "MUTABLE"
+}
+
+Setup SonarQube server
+----------------------
+$ docker run -d --name sonarqube -p 9000:9000 sonarqube
+  Access using <url>:9000 and credentials: admin/admin
+
+# Create a SonarQube Token & add as secret text in Jenkins
+# Add a webhook in SonarQube server:
+"http:<JenkinsURL>:8080/sonarqube-webhook/"
+
+Setup Kind cluster
+------------------
+$ sudo apt update 
+$ apt install -y openjdk-17-jre docker.io
+$ sudo usermod -a -G docker ubuntu
+$ curl -LO https://storage.googleapis.com/kubernetes-release/release/v1.23.7/bin/linux/amd64/kubectl && chmod +x ./kubectl && sudo mv ./kubectl /usr/local/bin/kubectl
+$ sudo curl -L "https://kind.sigs.k8s.io/dl/v0.20.0/kind-$(uname)-amd64" -o /usr/local/bin/kind && sudo chmod +x /usr/local/bin/kind
+
+
+$ sudo apt update
+$ sudo apt install -y docker.io openjdk-17-jdk maven
+$ systemctl status docker | systemctl start docker
+$ docker info
+$ sudo usermod -a -G docker ubuntu
+
+$ git clone https://gitlab.com/wezvaprojects/ninjas/jobready1.0/build/backend/springboot.git
+$ git checkout newfeature
+$ mvn clean package -Dmaven.test.skip=true
+$ docker build -t myspringboot:fb1 .
+
+$ git checkout integration
+$ mvn clean package -Dmaven.test.skip=true
+$ docker build -t myspringboot:int1 .
+
+$ git checkout release
+$ mvn clean package -Dmaven.test.skip=true
+$ docker build -t myspringboot:rel1 .
+
+Traditional CICD Challenges:
+1. Jenkins can access Production cluster
+2. Redeployment is not possible 
+3. Visibility of deployments
+
+Setup ArgoCD
+------------
+$ kubectl create namespace argocd
+$ kubectl apply -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
+$ kubectl patch svc argocd-server -n argocd -p '{"spec": {"type": "NodePort"}}' 
+
+For version 1.9 or later:
+$ kubectl -n argocd get secret argocd-initial-admin-secret -o jsonpath="{.data.password}" | base64 -d && echo
+
+SPRINGBOOT CICD PIPELINE REFERENCE
+----------------------------------
+pipeline {
+ agent none
+ parameters {
+     string(name: 'ECRURL', defaultValue: '001647536300.dkr.ecr.ap-south-1.amazonaws.com', description: 'Please Enter your Docker ECR REGISTRY URL without https?')
+    string(name: 'APPREPO', defaultValue: 'wezvatechbackend', description: 'Please Enter your Docker App Repo Name:TAG?')
+    string(name: 'REGION', defaultValue: 'ap-south-1', description: 'Please Enter your AWS Region?') 
+    password(name: 'PASSWD', defaultValue: '', description: 'Please Enter your Gitlab password')
+    booleanParam(name: 'deploybuild', defaultValue: false, description: 'Trigger Deployment ?')
+ }
+
+ stages{
+    stage('Checkout')
+    {
+      agent { label 'demo' }
+      steps {
+        git branch: 'newfeature', credentialsId: 'GitlabCred', url: 'https://gitlab.com/wezvaprojects/ninjas/jobready1.0/build/backend/springboot.git'
+      }
+     } 
+
+stage('Build')
+    {
+      agent { label 'demo' }
+      steps {
+            echo "Building Sprint Boot Jar ..."
+            sh "mvn clean package -Dmaven.test.skip=true"
+            sh "cp target/wezvatech-springboot-mysql-9739110917.jar target/backend_fb${BUILD_ID}.jar"
+       }
+    }
+
+stage('Code Coverage')
+    {
+       agent { label 'demo' }
+       steps {
+           echo "Running Code Coverage ..."
+           sh "mvn org.jacoco:jacoco-maven-plugin:0.8.2:report"
+       }
+    }
+
+stage('SCA')
+    {
+      agent { label 'demo' }
+      steps {
+           echo "Running Software Composition Analysis using OWASP Dependency-Check ..."
+           sh "mvn org.owasp:dependency-check-maven:check"
+      }
+    }
+
+stage('SAST')
+    {
+      agent { label 'demo' }
+      steps{
+        echo "Running Static application security testing using SonarQube Scanner ..."
+      }
+    }
+
+stage("Quality Gate")
+   {
+      agent { label 'demo' }
+      steps{
+        echo "Quality Gate"
+     }
+   }
+
+stage('Build Image')
+  {
+    agent { label 'demo' }
+    steps{
+      script {
+                                  // Prepare the Tag name for the Image
+          AppTag = params.APPREPO + ":fb" + env.BUILD_ID
+                                  // Docker login needs https appended
+          ECR = "https://" + params.ECRURL
+          docker.withRegistry( ECR, 'ecr:ap-south-1:AWSCred' ) {
+                                  // Build Docker Image locally
+               myImage = docker.build(AppTag)
+                                 // Push the Image to the Registry 
+               myImage.push()
+          }
+      }
+    }
+   }
+
+stage ('Scan Image')
+  {
+    agent { label 'demo' }
+	steps {
+           echo "Scanning Image for Vulnerabilities"
+           sh "trivy image --offline-scan  ${params.APPREPO}:fb${env.BUILD_ID} > trivyresults.txt"
+
+           echo "Analyze Dockerfile for best practices ..."
+           sh "docker run --rm -i hadolint/hadolint < Dockerfile | tee -a dockerlinter.log"
+	}
+	post {
+          always {
+	    sh "docker rmi ${params.APPREPO}:fb${env.BUILD_ID}"
+	   }
+        }
+   }
+
+stage('Smoke Deploy')
+    {
+       agent { label 'kind' }
+       steps {
+         echo "Smoke Deploy"
+       }
+    }
+
+    stage('Smoke Test')
+    {
+       agent { label 'kind' }
+       steps { 
+          echo "Smoke Test"
+       }
+     }
+
+stage ('Trigger CD'){
+    agent {label 'demo'}
+     when {  expression { return params.deploybuild } }
+    steps {
+	   script {
+	     TAG = '\\/' + params.APPREPO + ":fb" + env.BUILD_ID
+	     ECR = params.ECRURL
+		  build wait: false, job: 'Backend-DEPLOYMENT-PIPELINE', parameters: [string(name: 'ECRURL', value: ECRURL), string(name: 'IMAGE', value: TAG), password(name: 'PASSWD', value: params.PASSWD), string(name: 'branch', value: 'functional')]
+       }
+    }
+  }
+
+ }
+}
+
+Jenkins Node.js Build Slave
+----------------------------
+Tools we need for Build server:  JRE 17, Git, npm, Docker, Trivy
+
+$ ansible-playbook buildsetup.yml -e "nodejs=true" 
+
+$ git clone https://gitlab.com/wezvaprojects/ninjas/jobready1.0/build/backend/springboot.git
+$ npm install sonar-scanner
+$ npm test
+$ npm run sonar
+$ docker build -t mynode:fb1 .
+
+Jenkins Plugins Needed
+----------------------
+* OWASP Dependency-Check (Manage Jenkins>Tools>"Dependency-Check installations">Install automatically)
+
+Setup ECR registry:
+-------------------
+provider "aws" {
+  region = "ap-south-1"
+}
+
+# Create indivual private repository per project
+resource "aws_ecr_repository" "example" {
+  name                 = "wezvatechfrontend"  # name of the repo/project
+  image_tag_mutability = "MUTABLE"
+}
+
+  Epic 1: Dockerization of microservices
+  =====
+     Story 2.1: Develop Terraform module for ECR
+     Story 2.2: Develop Dockerfile for Springboot Platform Base Image
+     Story 2.2: Develop Dockerfile for Springboot Application Image
+     Story 2.2: Develop Dockerfile for Node Platform Base Image
+     Story 2.2: Develop Dockerfile for Node Application Image
+
+  Epic 2: Setup Build pipelines for a microservice
+  =====
+     Story 1.1: Gitlab repo setup, with feature branching model & user permission 
+     Story 1.2: Develop Jenkinsfile to Build microservice across all the branches
+     Story 1.3: Create DevSecOps Jenkins pipeline jobs per branch for Build
+     Story 1.4: Capacity planning for Jenkins Build nodes
+     Story 1.5: Develop Ansible roles for configuring Springboot & Nodejs build servers 
+     Story 1.6: Creating and setup Jenkins slave for build
+
+  Epic 3: Setup Deployment pipelines for a microservice
+  =====
+     Story 4.1: Develop Kubernetes manifest files to deploy microservice across each environment (QA, Stage, Prod) environment & enable DevSecOps pipeline
+     Story 4.2: Gitlab repo setup for enabling Gitops deployment for all environments
+     Story 4.3: Setup ArgoCD app to deploy microservice for each testing scenario
+     Story 4.4: Develop Jenkinsfile to deploy microservice 
+     Story 4.5: Create Jenkins pipeline jobs per environment for Deployment
+
+  Epic 4: Housekeeping
+  =====
+     Story 4.1: Enable monitoring - Jenkins Slave i.e CPU/RAM/HDD, Performance
+     Story 4.2: Purging unused jobs, workspace, delete older images
+
+ Epic 4: Rollout process
+  =====
+     Story 6.1: 
+       - Maintenance window ( CAB/Change Advisory Board approval )
+          # Description
+          # Disruptive/Non-Disruptive maintenance
+          # Customers impacted
+          # Date/Time/Duration
+          # Rollback steps
+       - Notification - Prior, Begin, Completion
+
+
+Springboot/Nodejs Build Slave Capacity
+--------------------------------------
+ - 1 Build Job requires 1 CPU (2 core), 2 GB RAM, 5 GB HDD
+  # 3 executors - 2 servers of type c5.2xlarge (8 vCPU, 16 GB RAM), 25 GB HDD
+    i.e t3.medium, t3.large for Small projects
+        c5.xlarge, c5.2xlarge for Large projects
+  # 3 Build jobs & 1 Deployment job = 4 pipelines for every microservice
+  # Overall we would take 3 Build servers for managing 8 pipelines for 2 microservice of a single product
+
+RESPONSIBILITIES
+================
+1. Dockerize Frontend Microservice - Develop Dockerfile for Platform Base Image & Application Image of Nodejs
+2. Dockerize Backend Microservice - Develop Dockerfile for Platform Base Image & Application Image of Springboot
+3. Develop shell script - application startup
+4. Develop Jenkinsfile for Build pipeline (CI)
+5. Develop Jenkinsfile for Deployment Pipeline (CD)
+6. Setting up ArgoCD for Gitops based deployment across different environments
+7. Develop Ansible Roles & playbook - Maven setup, Docker setup, AWS cli setup, Nodejs setup
+8. Setup Jenkins jobs for build & deployments
+9. Rollout newer version of microservices on UAT & Prod depending on release cycle
+10. Monitor Build Jobs for performance & Slaves for CPU, RAM, HDD utilization
+   - set alerts for 80% of CPU/RAM utilized & take action whether to scale the slave or delete images, storage
+   - add more slaves or add more executors
+
+
+ASSIGNMENTS
+===========
+1. Setup Gitrepo with featu
+re branching model for Nodejs microservice
+2. setup CICD for continuous delivery pipeline
+
+################################################################################################################
+
+Initiative III: Enable Continuous Deployments for XYZ product
+=-=-=-=-=-=-=
+
+
+  Epic 1: Database setup
+  =====
+     Story 1.1: MySQL H.A architecture on AWS
+     Story 1.2: Setup backup for MySQL Disaster Recovery
+     Story 1.3: AWS Network Security - IAM for DB connection & Storage Encryption
+     Story 1.4: Setup CloudWatch Monitoring i.e query/error logs (Use Grafana Dashboard 15584)
+     Story 1.5: Develop Terraform Module for RDS MySQL
+
+RDS Proxy Benefits:
+ - Reduce database load by pooling connections
+ - Automatic failover
+ - Enhanced security by integrating with AWS secret manager or AWS IAM authentication
+
+  Epic 2: Kubernetes Deployment Yaml
+  =====
+     Story 2.1: Define what K8s objects required to run the Springboot microservice
+     Story 2.2: Define what K8s objects required to run the Nodejs microservice
+     Story 2.3: Enable log collection pipelines for each microservice (Input, Filter, Output)
+     Story 2.4: Enable APM (application performance monitoring) for each microservice
+     Story 2.5: Develop Terraform module for AWS Opensearch Serverless
+     Story 2.6: Setup Logs backup on S3 
+
+  Epic 3: Kubernetes Setup
+  =====
+     Story 3.1: Develop Terraform Module for EKS & enable DevSecOps pipeline
+     Story 3.2: Capacity planning for EKS cluster - node capacity, resource allocation
+     Story 3.3: Create EKS cluster for QA, Stage & Prod
+
+  Epic 4: Administering & Securing Kubernetes clusters
+  =====
+     Story 4.1: EKS Network architecture - Amazon VPC CNI 
+     Story 4.2: Setup autoscaling for EKS - ClusterAutoscaler
+     Story 4.3: Setup backup for EKS Disaster Recovery - Velero
+     Story 4.5: Enable monitoring for Kubernetes cluster
+     Story 4.6: Enable Network policies for the microservice - Calico
+     Story 4.7: Create RBAC & resource policies
+     Story 4.8: Patching/Upgrading EKS cluster
+
+  Epic 5: Golden Image (AWS AMI) for EKS
+  =====
+      Story 5.1: Develop Ansible Role to configure Kubernetes Data plane, Add-ons & ensure compliance w.r.t security
+      Story 5.2: Hashicorp Packer to build EKS Golden AMI
+      Story 5.3: Develop Terraform tf file for calling Packer & enable DevSecOps pipeline (Jenkinsfile)
+      Story 5.4: When Vulnerabilities found, harden the Golden Image
+
+
+## -- Create AWS RDS MYSQL Database -- ##
+
+## -- Create Kind cluster -- ##
+$ tar xzvf helm.tar.gz
+$ mv linux-amd64/helm /usr/local/bin
+
+$ kind create cluster --name wezvatechprod --config=kindcluster.yml
+
+## -- Install Calico -- ##
+
+$ kubectl create -f https://raw.githubusercontent.com/projectcalico/calico/v3.27.3/manifests/tigera-operator.yaml
+$ kubectl create -f https://raw.githubusercontent.com/projectcalico/calico/v3.27.3/manifests/custom-resources.yaml
+$ kubectl get pods -n calico-system --watch
+$ kubectl get nodes
+
+
+## -- Install the Vault using Helm chart -- ##
+
+$ helm repo add hashicorp https://helm.releases.hashicorp.com
+$ helm repo update
+$ helm install vault hashicorp/vault --set "server.dev.enabled=true"
+$ kubectl get pods --watch
+
+## -- Set a secret in Vault -- ##
+
+$ kubectl exec -it vault-0 -- /bin/sh
+$ vault secrets enable -path=internal kv-v2
+$ vault kv put internal/database/config username="admin" password="wezvatech"
+$ vault kv get internal/database/config
+
+## -- Configure Kubernetes authentication -- ##
+$ vault auth enable kubernetes
+$ vault write auth/kubernetes/config \
+      kubernetes_host="https://$KUBERNETES_PORT_443_TCP_ADDR:443"
+$ vault policy write wezvatech-admin - <<EOF
+path "internal/data/database/config" {
+   capabilities = ["read"]
+}
+EOF
+$ vault write auth/kubernetes/role/wezvatech-admin \
+      bound_service_account_names=wezvatech-admin \
+      bound_service_account_namespaces=demo \
+      policies=wezvatech-admin \
+      ttl=24h
+
+## -- Install Argo Rollout -- ##
+
+# Install controller:
+$ kubectl create namespace argo-rollouts
+$ kubectl apply -n argo-rollouts -f https://github.com/argoproj/argo-rollouts/releases/latest/download/install.yaml
+$ kubectl get pods -n argo-rollouts --watch
+
+# Install plugin:
+$ curl -LO https://github.com/argoproj/argo-rollouts/releases/latest/download/kubectl-argo-rollouts-linux-amd64 && chmod +x ./kubectl-argo-rollouts-linux-amd64 &&  sudo mv ./kubectl-argo-rollouts-linux-amd64 /usr/local/bin/kubectl-argo-rollouts
+$ kubectl argo rollouts version
+
+
+## -- Create secret to download images from ECR -- ##
+
+$ export AWS_ACCESS_KEY_ID= 
+$ export AWS_SECRET_ACCESS_KEY=
+$ ACCOUNT=$(/opt/awscli-venv/bin/aws sts get-caller-identity --query 'Account' --output text)
+$ REGION=ap-south-1
+$ TOKEN=$(/opt/awscli-venv/bin/aws ecr get-authorization-token --region $REGION --output text --query 'authorizationData[0].authorizationToken' | base64 -d | cut -d: -f2)
+
+# Create a new namespace for the app to deploy
+$ kubectl create ns demo
+$ kubectl create secret docker-registry ecr-secret -n demo\
+   --docker-server=$ACCOUNT.dkr.ecr.$REGION.amazonaws.com \
+   --docker-username=AWS \
+   --docker-password="$TOKEN" \
+   --docker-email=scmlearningcentre@gmail.com
+
+## -- Springboot Deployment -- #
+$ git clone https://gitlab.com/wezvaprojects/ninjas/jobready1.0/kubernetes/springboot-node-rds_mysql.git deployments
+
+$ cd deployments/policies
+$ kubectl apply -f . -n demo
+
+# Apply label on any node of choice
+$ kubectl label nodes <node> disktype=ssd
+
+$ cd deployments/springboot
+ - Update the dbservice.yml with the Database endpoint from AWS
+
+$ kubectl apply -f . -n demo
+$ kubectl argo rollouts get rollout wezvaspringbootapp -n demo --watch
+$ kubectl exec -it -c main <podname> -n demo -- /bin/sh
+$ kubectl argo rollouts promote wezvaspringbootapp -n demo
+$ kubectl argo rollouts undo wezvaspringbootapp --to-revision=1
+
+## -- TO ENABLE AUTOSCALING -- ## 
+ # -- Install Metrics Server -- #
+$ wget https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
+# Edit components.yml & Find the containers section line 135 and add the following argument within the args list:
+                        - --kubelet-insecure-tls
+
+$ kubectl get apiservices
+  v1beta1.metrics.k8s.io                 kube-system/metrics-server    True       
+$ kubectl get pods -n kube-system --watch
+$ kubectl top nodes
+$ kubectl apply -f deployments/autoscaling/hpa.yml
+
+## -- Nodejs Deployment -- #
+$ git clone https://gitlab.com/wezvaprojects/ninjas/jobready1.0/kubernetes/springboot-node-rds_mysql.git deploymentsnodejs
+$ cd deploymentsnodejs
+$ kubectl apply -f . -n demo
+$ kubectl argo rollouts get rollout wezvanodejsapp -n demo --watch
+$ kubectl argo rollouts promote wezvanodejsapp -n demo
+
+## -- TO ENABLE LOGGING -- ##
+  # - Ensure Opensearch is deployed & S3 backup bucket is created - #
+  # - Install Fluentbit - #
+$ cd deployments/logging
+$ kubectl create ns logging
+ - Update Opensearch serverless endpoint & S3 bucket name
+
+  # - View the logs in opensearch - #
+  Opensearch Dashboards > Management > Stack Management > Index Patterns > Create index pattern
+   index pattern name as "logstash-*"
+   Time filed as "@timestamp"
+
+## - Install Prometheus server - ##
+$ helm repo add prometheus-community https://prometheus-community.github.io/helm-charts 
+$ helm install prometheus prometheus-community/prometheus 
+$ kubectl expose service prometheus-server --type=NodePort --target-port=9090 --name=prometheus-server-np
+$ kubectl edit svc prometheus-server-np     # Change the NodePort to 32000
+
+# - Add Application Targets - #
+$ kubectl edit cm prometheus-server
+  # Add this entry to monitor Nodejs app
+    - job_name: 'frontend'
+      static_configs:
+      - targets: ['frontend-svc.demo.svc.cluster.local:80']
+  # Add this entry to monitor Springboot app
+    - job_name: 'backend'
+      static_configs:
+      - targets: ['backend-svc.demo.svc.cluster.local:80']
+$ kubectl rollout restart deployment prometheus-server
+
+## - Install Grafana - ##
+$ helm repo add grafana https://grafana.github.io/helm-charts
+$ helm install grafana grafana/grafana
+$ kubectl expose service grafana --type=NodePort --target-port=3000 --name=grafana-np
+$ kubectl edit svc grafana-np     # Change the NodePort to 31000
+$ kubectl get secret --namespace default grafana -o jsonpath="{.data.admin-password}" | base64 --decode ; echo
+
+ - Add datasource with the URL for our Prometheus instance is the name of the service "http://prometheus-server:80"
+# Import https://grafana.com/grafana/dashboards/11159-nodejs-application-dashboard for NodeJS Application Dashboard
+# Import https://grafana.com/grafana/dashboards/12464-spring-boot-statistics for Springboot Application Dashboard
+
+ 
+Kubernetes Objects needed for running Backend microservice:
+==========================================================
+1. Namespace
+2. Deployment/ArgoRollout
+  2.0 Replicaset
+  2.1 Pod
+      - Init container for DB
+      - Init container for Vault agent to inject secrets
+      - Sidecar container for Vault agent to refresh/update secrets
+      - Main container for Springboot
+        # Volume mount
+        # Resources (request, limit)
+        # Ports exposed
+        # Healthchecks (livenessprobe,readinessprobe)
+      - Number of Replicas 
+      - Node Affinity
+      - Labels
+      - Annotations
+      - Volume
+      - Deployment strategy
+3. Service
+      - Nodeport service for springboot
+      - ExternalName service for DB
+4. ConfigMap (DB|UserDB|PasswordDB|Log-Level|Log-file|Certificates|Heap-Memory)
+5. Secret
+6. Service Account
+7. Network policies
+8. ResourceQuota
+9. HPA
+
+
+## - Install Kubectl, Helm  & create Kube config to access EKS - ##
+$ curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl" && chmod +x ./kubectl && sudo mv ./kubectl /usr/local/bin/kubectl
+$ kubectl version
+$ curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+
+
+## - Create EKS cluster - ##
+  # Change the version to desired K8s version, ensure you use atleast t2.medium as the server type
+  # - Check if ClusterAutoscaler is enabled & running - #
+$ kubectl get pods -l app.kubernetes.io/name=aws-cluster-autoscaler -n kube-system
+
+  # - Test Autoscaling using Cluster Autoscaler - #
+$ kubectl apply -f testapp.yml
+$ kubectl get pods --watch
+$ kubectl get nodes --watch
+
+ # - Cluster Backup using Velero - #
+$ wget https://github.com/vmware-tanzu/velero/releases/download/v1.16.0/velero-v1.16.0-linux-amd64.tar.gz
+$ tar zxvf velero-v1.16.0-linux-amd64.tar.gz
+$ sudo mv velero-v1.16.0-linux-amd64/velero /usr/local/bin/velero
+
+  # Install velero on EKS
+$  velero install \
+    --provider aws \
+    --plugins velero/velero-plugin-for-aws:v1.10.0 \
+    --bucket wezvatech-eks-backup \
+    --secret-file /home/ubuntu/.aws/credentials \
+    --backup-location-config region=ap-south-1 \
+    --snapshot-location-config region=ap-south-1
+$ kubectl get pods -n velero
+
+  # Create backup
+$ velero backup create backup.1 
+$ velero backup describe backup.1
+
+  # Restore from a specific backup
+$ velero restore create --from-backup backup.1
+
+
+Kubernetes Node Capacity 
+-------------------------
+1. Determining the CPU, memory, storage required by each microservice  
+  Frontend: 
+       # Main app -> 1 GB, 0.5 CPU
+  Backend: roughly 3 GB, 2 vCPU
+       # Main app -> 2 GB, 1 CPU
+       # Init -> 300 MG, .2 CPU
+       # Sidecar -> 300 MG, .2 CPU
+2. Min Number of Replicas per microservice
+3. Determining the CPU, memory, storage required by each Add on plugin & administration related applications
+   # Calico agent -> 600 MB, 0.3 CPU
+   # ArgoRollout
+   # ArgoCD
+   # Prometheus
+   # Grafana
+   # Fluentbit
+   # ClusterAutoscaler
+   # kube-proxy
+   # CNI
+
+# Separate Node group only for Admin apps & Plugin:
+  - 2-3 nodes per group
+  - Per node minimum of 8-10 GB, 4-5 vCPU
+  - m5.xlarge i.e 16GB, 4vCPU
+# Separate Node group for microservices
+  - 3 nodes per group
+  - c5.xlarge i.e 8GB, 4 vCPU
+
+QA Cluster (2 nodes of m5.xlarge, roughly for 2 microservice)
+----------
+# Backend X 2 replicas = 6 GB, 2 vCPU
+# Frontend X 2 replicas = 2 GB, 1 vCPU
+
+- The above is for 1 test, for total of 3 test i.e functional, integration, regression
+# Backend  = 18GB, 6vCPU
+# Frontend = 6GB, 3vCPU
+
+Production Cluster (roughly for 2 microservice)
+------------------
+- Start with 2 nodes of m5.xlarge and enable Cluster Autoscaling with a limit of nodes
+
+
+## - EKS Version upgrade and OS Patching - ##
+- EKS allows to upgrade one version at a time
+- EKS Performs rollingupdate on worker nodes based on max_unavailable=1
+ - Spins up new nodes with updated AMI based on max_unavailable
+ - Cordon, Drains old nodes based on max_unavailable
+ - Terminate old nodes when new nodes gets the load
+
+Approach 1: Inplace upgrade for minor version upgrades & lower environments
+   - Cost effective
+   - Risk of downtime
+   - limits upgrade to single version at a time
+   - Rolling back is difficult
+   - Requires frequent upgrades
+Approach 2: Blue/Green upgrade for jumping multiple versions & prod environments
+   - Zero downtime 
+   - Easy to rollback
+   - Upgrades across multiple version directly
+   - Resource usage is high, costly
+
+Traffic Switch:
+ ELB -> EKS v1.31 -> Service(node port) -> pods
+ Domain -> ELB -> EKS v1.32 -> Service(node port) -> pods
+
+
+RESPONSIBILITIES
+================
+1. Developing Manifest for deploying Frontend microservice
+2. Developing Manifest for deploying Backend microservice
+3. Developing Terraform module for EKS, Opensearch serverless, RDS provisioning
+4. Setup K8s cluster for every environment for product release which includes H.A, DR, Autoscaling, DevSecOps, Monitoring, Policies - dev, qa, stage & prod
+5. Setup Database & Opensearch for every environment as needed
+6. Develop Jenkinsfile - Build GI Pipeline & Scan it, Backup of EKS
+7. Run the EKS GI pipeline once in 1 or 3 months for EKS upgrade & OS Patch, and do a sanity test to check if new AMI is working fine before any upgrade
+8. Rolling out to newer version of EKS once in 6-8 months
+9. Patching EKS with latest AMI once in 2-3 months
+10. Monitor EKS cluster for performance & node-group CPU, RAM, HDD utilization
+   - set alerts for 80% of CPU/RAM utilized & take action whether
+11. Monitor Frontend, Backend applications, RDS, Opensearch, Add-ons
+   - Heap memory, CPU, GC, Threads, Traffic, Request, Response time 
+12. Debug/Triage deployment related issues on every release environment
+13. Develop Ansible Role for Configure EKS, Harden the GI, Patch the OS of EKS nodes
+
+
+Assignment:
+1. List all the metrics to monitor EKS, RDS, Opensearch, Network/VPC, ELB
+
